@@ -1,0 +1,9 @@
+{
+  "git": {
+    "version": "2.48.1",
+    "file": "git-2.48.1.tar.xz",
+    "sha256": "c014f3162d7565d7401fd570bc8c6f3cf608e893f8a4ad4521239e3c18a24072",
+    "description": "Sistema de controle de versao distribuido Git",
+    "dependencies": []
+  }
+}
