@@ -266,8 +266,12 @@ def validate_member(member):
 
     path = PurePosixPath(name)
 
-    if path.is_absolute() or ".." in path.parts or not path.parts:
+    if path.is_absolute() or ".." in path.parts:
         fail("Caminho perigoso encontrado no pacote.")
+
+    # Permite ./ somente como diretório-raiz do pacote.
+    if not path.parts and not member.isdir():
+        fail("A raiz do pacote deve ser um diretório.")
 
     if not (
         member.isfile()
