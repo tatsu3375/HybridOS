@@ -13,5 +13,12 @@
     "sha256": "a750febf948f921f87389daf200cbd75c397c5708d6e867642b35b7cc949e047",
     "description": "Wine 11.23 - camada de compatibilidade para aplicativos Windows",
     "dependencies": []
+  },
+  "libslirp": {
+    "version": "4.9.7",
+    "file": "libslirp-4.9.7.tar.xz",
+    "sha256": "a6f30f0e780c369f11f4ee2eb457e4b873427f3c4b7a86215549491dd7a79aae",
+    "description": "Biblioteca de rede SLIRP para QEMU",
+    "dependencies": []
   }
 }
