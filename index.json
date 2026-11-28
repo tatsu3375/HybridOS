@@ -5,5 +5,13 @@
     "sha256": "c014f3162d7565d7401fd570bc8c6f3cf608e893f8a4ad4521239e3c18a24072",
     "description": "Sistema de controle de versao distribuido Git",
     "dependencies": []
+  },
+  "wine": {
+    "version": "11.23",
+    "file": "wine-11.23.tar.xz",
+    "url": "https://github.com/tatsu3375/HybridOS/releases/download/wine-11.23/wine-11.23.tar.xz",
+    "sha256": "a750febf948f921f87389daf200cbd75c397c5708d6e867642b35b7cc949e047",
+    "description": "Wine 11.23 - camada de compatibilidade para aplicativos Windows",
+    "dependencies": []
   }
 }

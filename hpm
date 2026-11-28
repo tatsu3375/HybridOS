@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+
+#!/usr/bin/env python3
+# ============================================================
+# HPM 1.0 - HybridOS Package Manager
+# Gerenciador de pacotes independente do HybridOS
+# ============================================================
+
+import os
+import sys
+import re
+import json
+import tarfile
+import hashlib
+import shutil
+import tempfile
+import urllib.request
+
+from pathlib import Path, PurePosixPath
+from urllib.parse import urljoin
+import subprocess
+
+OPENSSL = shutil.which("openssl")
+
+if not OPENSSL:
+    raise RuntimeError("OpenSSL não encontrado no PATH do Windows.")
+
+# ================= CONFIGURAÇÃO =================
+
+VERSION = "1.0"
+
+REPO_URL = "https://raw.githubusercontent.com/tatsu3375/HybridOS/main/"
+
+# Cole aqui a chave pública gerada por "hpm keygen".
+PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAS/O5IVgncwQf3U2bRnvpwAPARkLyLjyUnqVAEcEXQJc=
+-----END PUBLIC KEY-----
+"""
+
+DB_DIR = Path("/var/lib/hpm/installed")
+CACHE_DIR = Path("/var/cache/hpm")
+
+MAX_INDEX_SIZE = 10 * 1024 * 1024
+MAX_PACKAGE_SIZE = 500 * 1024 * 1024
+MAX_EXTRACT_SIZE = 2 * 1024 * 1024 * 1024
+MAX_FILES = 10000
+
+
+# ================= UTILITÁRIOS =================
+
+def log(message):
+    print(f"[HPM {VERSION}] {message}")
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def init_dirs():
+    DB_DIR.mkdir(parents=True, exist_ok=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def validate_name(name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*", name):
+        fail("Nome de pacote inválido.")
+
+
+def db_file(name):
+    validate_name(name)
+    return DB_DIR / (name + ".json")
+
+
+def require_root():
+    if os.geteuid() != 0:
+        fail("Execute como root: sudo hpm install pacote")
+
+
+def download(url, destination, limit):
+    if not url.startswith("https://"):
+        fail("O repositório precisa utilizar HTTPS.")
+
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "HybridOS-HPM/1.0"}
+    )
+
+    total = 0
+
+    with urllib.request.urlopen(request, timeout=30) as response:
+        with open(destination, "wb") as output:
+            while True:
+                chunk = response.read(1024 * 1024)
+
+                if not chunk:
+                    break
+
+                total += len(chunk)
+
+                if total > limit:
+                    fail("Limite de download excedido.")
+
+                output.write(chunk)
+
+
+# ================= CRIPTOGRAFIA =================
+
+def command_keygen():
+    private = Path("hpm-private.pem")
+    public = Path("hpm-public.pem")
+
+    if private.exists() or public.exists():
+        fail("As chaves já existem. Não serão sobrescritas.")
+
+    subprocess.run(
+        [
+            OPENSSL,
+            "genpkey",
+            "-algorithm", "ED25519",
+            "-out", str(private)
+        ],
+        check=True
+    )
+
+    subprocess.run(
+        [
+            OPENSSL,
+            "pkey",
+            "-in", str(private),
+            "-pubout",
+            "-out", str(public)
+        ],
+        check=True
+    )
+
+    os.chmod(private, 0o600)
+
+    log("Chaves Ed25519 geradas!")
+    log("Chave privada: hpm-private.pem")
+    log("Chave pública: hpm-public.pem")
+
+
+def verify_signature(data, signature):
+    if "COLE_AQUI" in PUBLIC_KEY_PEM:
+        fail("Chave pública não configurada.")
+
+    with tempfile.TemporaryDirectory(prefix="hpm-crypto-") as temp:
+        temp = Path(temp)
+
+        public_file = temp / "public.pem"
+        data_file = temp / "index.json"
+        signature_file = temp / "index.sig"
+
+        public_file.write_text(PUBLIC_KEY_PEM)
+        data_file.write_bytes(data)
+        signature_file.write_bytes(signature)
+
+        result = subprocess.run(
+            [
+                "/usr/bin/openssl",
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey", str(public_file),
+                "-rawin",
+                "-in", str(data_file),
+                "-sigfile", str(signature_file)
+            ],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode != 0:
+            fail("Assinatura Ed25519 inválida!")
+
+    return True
+
+def command_sign():
+    if len(sys.argv) < 4:
+        fail("Uso: hpm sign-index index.json hpm-private.pem")
+
+    index_path = Path(sys.argv[2])
+    key_path = Path(sys.argv[3])
+
+    signature_path = Path(str(index_path) + ".sig")
+
+    subprocess.run(
+        [
+            "/usr/bin/openssl",
+            "pkeyutl",
+            "-sign",
+            "-inkey", str(key_path),
+            "-rawin",
+            "-in", str(index_path),
+            "-out", str(signature_path)
+        ],
+        check=True
+    )
+
+    log("Catálogo assinado com Ed25519!")
+
+# ================= CATÁLOGO =================
+
+def fetch_index():
+    init_dirs()
+
+    index_file = CACHE_DIR / "index.json"
+    signature_file = CACHE_DIR / "index.json.sig"
+
+    download(
+        urljoin(REPO_URL, "index.json"),
+        index_file,
+        MAX_INDEX_SIZE
+    )
+
+    download(
+        urljoin(REPO_URL, "index.json.sig"),
+        signature_file,
+        4096
+    )
+
+    data = index_file.read_bytes()
+    signature = signature_file.read_bytes()
+
+    try:
+        verify_signature(data, signature)
+    except Exception:
+        fail("Assinatura do catálogo inválida!")
+
+    index = json.loads(data.decode("utf-8"))
+
+    if not isinstance(index, dict):
+        fail("Catálogo inválido.")
+
+    return index
+
+
+# ================= HASH SHA-256 =================
+
+def verify_hash(file_path, expected):
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", str(expected)):
+        fail("Hash SHA-256 inválido no catálogo.")
+
+    digest = hashlib.sha256()
+
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    if digest.hexdigest().lower() != expected.lower():
+        fail("O hash SHA-256 não corresponde ao catálogo!")
+
+    log("SHA-256 verificado.")
+
+
+# ================= EXTRAÇÃO SEGURA =================
+
+def validate_member(member):
+    name = member.name
+
+    if not name or len(name) > 240:
+        fail("Nome de arquivo inválido.")
+
+    if "\\" in name or "\x00" in name:
+        fail("Caminho inválido.")
+
+    path = PurePosixPath(name)
+
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        fail("Caminho perigoso encontrado no pacote.")
+
+    if not (
+        member.isfile()
+        or member.isdir()
+        or member.issym()
+    ):
+        fail("Tipo de arquivo não permitido.")
+
+    if member.size < 0:
+        fail("Tamanho de arquivo inválido.")
+
+    if member.issym():
+        target = member.linkname
+
+        if not target or "\x00" in target or "\\" in target:
+            fail("Destino de link simbólico inválido.")
+
+        # Verifica se o link relativo não escapa da raiz.
+        if not target.startswith("/"):
+            stack = list(path.parent.parts)
+
+            for part in target.split("/"):
+                if part in ("", "."):
+                    continue
+
+                if part == "..":
+                    if not stack:
+                        fail("Link simbólico escapa da raiz.")
+                    stack.pop()
+                else:
+                    stack.append(part)
+
+        elif ".." in PurePosixPath(target).parts:
+            fail("Link simbólico absoluto inválido.")
+
+    return path
+
+def extract_package(archive):
+    staging = Path(tempfile.mkdtemp(prefix="hpm-"))
+    installed = []
+
+    try:
+        with tarfile.open(archive, "r:*") as tar:
+            members = tar.getmembers()
+
+            if len(members) > MAX_FILES:
+                fail("Quantidade excessiva de arquivos.")
+
+            seen = set()
+            total_size = 0
+
+            # 1. Validar todos os membros antes de instalar.
+            for member in members:
+                path = validate_member(member)
+
+                if str(path) in seen:
+                    fail("Arquivo duplicado no pacote.")
+
+                seen.add(str(path))
+
+                if member.isfile():
+                    total_size += member.size
+
+                if total_size > MAX_EXTRACT_SIZE:
+                    fail("Limite de extração excedido.")
+
+            # 2. Extrair arquivos normais para área temporária.
+            for member in members:
+                path = validate_member(member)
+                target = staging.joinpath(*path.parts)
+
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+
+                elif member.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+
+                    source = tar.extractfile(member)
+
+                    if source is None:
+                        fail("Não foi possível ler arquivo.")
+
+                    with source, open(target, "wb") as output:
+                        shutil.copyfileobj(source, output)
+
+                    os.chmod(target, member.mode & 0o755)
+
+            # 3. Criar diretórios no sistema.
+            for member in members:
+                if not member.isdir():
+                    continue
+
+                path = validate_member(member)
+                destination = Path("/").joinpath(*path.parts)
+
+                if destination.is_symlink():
+                    if destination.is_dir():
+                        continue
+                    fail(f"Conflito de diretório: {destination}")
+
+                if destination.exists():
+                    if not destination.is_dir():
+                        fail(f"Conflito: {destination}")
+                else:
+                    destination.mkdir(parents=True, exist_ok=True)
+
+            # 4. Instalar arquivos normais.
+            for member in members:
+                if not member.isfile():
+                    continue
+
+                path = validate_member(member)
+                destination = Path("/").joinpath(*path.parts)
+
+                if os.path.lexists(destination):
+                    fail(f"Arquivo já existe: {destination}")
+
+                destination.parent.mkdir(
+                    parents=True,
+                    exist_ok=True
+                )
+
+                source = staging.joinpath(*path.parts)
+
+                shutil.copy2(source, destination)
+                installed.append(str(destination))
+
+            # 5. Criar links simbólicos por último.
+            for member in members:
+                if not member.issym():
+                    continue
+
+                path = validate_member(member)
+                destination = Path("/").joinpath(*path.parts)
+
+                destination.parent.mkdir(
+                    parents=True,
+                    exist_ok=True
+                )
+
+                if os.path.lexists(destination):
+                    # Aceita um link preexistente idêntico,
+                    # como os links do merged-/usr.
+                    if (
+                        destination.is_symlink()
+                        and os.readlink(destination) == member.linkname
+                    ):
+                        continue
+
+                    fail(f"Conflito de link simbólico: {destination}")
+
+                os.symlink(member.linkname, destination)
+                installed.append(str(destination))
+
+        return installed
+
+    except Exception:
+        # Reverte arquivos e links criados.
+        for filename in reversed(installed):
+            try:
+                path = Path(filename)
+
+                if path.is_symlink() or path.is_file():
+                    path.unlink()
+
+            except OSError:
+                pass
+
+        raise
+
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+# ================= INSTALAÇÃO =================
+
+def install_pkg(name, index=None, installing=None):
+    validate_name(name)
+    init_dirs()
+
+    if db_file(name).exists():
+        log(f"{name} já está instalado.")
+        return
+
+    if index is None:
+        index = fetch_index()
+
+    if installing is None:
+        installing = set()
+
+    if name in installing:
+        fail(f"Dependência circular: {name}")
+
+    if name not in index:
+        fail(f"Pacote não encontrado: {name}")
+
+    installing.add(name)
+
+    try:
+        info = index[name]
+
+        if not isinstance(info, dict):
+            fail("Informações do pacote inválidas.")
+
+        for field in ("version", "file", "sha256"):
+            if field not in info:
+                fail(f"Campo ausente: {field}")
+
+        filename = info["file"]
+
+        if not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*\.tar\.xz",
+            filename
+        ):
+            fail("Nome de arquivo inválido.")
+
+        dependencies = info.get("dependencies", [])
+
+        if not isinstance(dependencies, list):
+            fail("Dependências inválidas.")
+
+        for dep in dependencies:
+            validate_name(dep)
+            log(f"Instalando dependência: {dep}")
+            install_pkg(dep, index, installing)
+
+        archive = CACHE_DIR / filename
+
+        package_url = info.get("url")
+
+        if package_url is None:
+            package_url = urljoin(REPO_URL, "packages/" + filename)
+        elif not isinstance(package_url, str) or not package_url.startswith("https://"):
+            fail("URL do pacote inválida. HTTPS obrigatório.")
+
+        log(f"Baixando {name} ({info['version']})...")
+
+        download(package_url, archive, MAX_PACKAGE_SIZE)
+
+        verify_hash(archive, info["sha256"])
+
+        log("Extraindo pacote...")
+
+        files = extract_package(archive)
+
+        record = {
+            "name": name,
+            "version": info["version"],
+            "dependencies": dependencies,
+            "files": files
+        }
+
+        temporary = db_file(name).with_suffix(".tmp")
+
+        try:
+            with open(temporary, "w", encoding="utf-8") as f:
+                json.dump(record, f, indent=2)
+
+            os.replace(temporary, db_file(name))
+
+        except Exception:
+            for filename in reversed(files):
+                Path(filename).unlink(missing_ok=True)
+            raise
+
+        log(f"{name} instalado com sucesso!")
+
+    finally:
+        installing.remove(name)
+
+
+# ================= REMOÇÃO =================
+
+def remove_pkg(name):
+    validate_name(name)
+    record = db_file(name)
+
+    if not record.exists():
+        fail(f"{name} não está instalado.")
+
+    # Não remove dependências utilizadas por outros pacotes.
+    for other in DB_DIR.glob("*.json"):
+        if other == record:
+            continue
+
+        try:
+            data = json.loads(other.read_text())
+
+            if name in data.get("dependencies", []):
+                fail(
+                    f"{name} é necessário para "
+                    f"{data.get('name', other.stem)}."
+                )
+
+        except (ValueError, OSError):
+            fail(f"Registro inválido: {other.name}")
+
+    data = json.loads(record.read_text())
+
+    log(f"Removendo {name}...")
+
+    for filename in sorted(
+        data.get("files", []),
+        key=len,
+        reverse=True
+    ):
+        path = Path(filename)
+
+        if not path.is_absolute() or path == Path("/"):
+            fail("Caminho inválido no banco de dados.")
+
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+
+    # Remove diretórios vazios.
+    for filename in sorted(
+        data.get("files", []),
+        key=len,
+        reverse=True
+    ):
+        parent = Path(filename).parent
+
+        while parent != Path("/"):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+
+            parent = parent.parent
+
+    record.unlink()
+
+    log(f"{name} removido.")
+
+
+# ================= PESQUISA =================
+
+def search_pkg(term):
+    index = fetch_index()
+    found = False
+
+    print(f"\nResultados para: {term}\n")
+
+    for name, info in index.items():
+        if term.lower() in name.lower():
+            print(
+                f" - {name} ({info.get('version', '?')})"
+                f": {info.get('description', '')}"
+            )
+            found = True
+
+    if not found:
+        print("Nenhum pacote encontrado.")
+
+
+# ================= LISTAGEM =================
+
+def list_installed():
+    init_dirs()
+
+    packages = sorted(DB_DIR.glob("*.json"))
+
+    if not packages:
+        log("Nenhum pacote instalado.")
+        return
+
+    print("\n=== HybridOS - Pacotes instalados ===")
+
+    for package in packages:
+        try:
+            data = json.loads(package.read_text())
+            print(f" - {data['name']} ({data['version']})")
+
+        except (ValueError, KeyError, OSError):
+            log(f"Registro inválido: {package.name}")
+
+
+# ================= CLI =================
+
+def main():
+    if len(sys.argv) < 2:
+        print("""
+HPM 1.0 - HybridOS Package Manager
+
+Uso:
+  hpm install <pacote>
+  hpm remove <pacote>
+  hpm search <termo>
+  hpm list
+  hpm keygen
+  hpm sign-index <index.json> <chave_privada>
+""")
+        return
+
+    action = sys.argv[1]
+
+    try:
+        if action == "keygen":
+            command_keygen()
+            return
+
+        if action == "sign-index":
+            command_sign()
+            return
+
+        if action == "list":
+            list_installed()
+            return
+
+        if action not in ("install", "remove", "search"):
+            fail(f"Comando desconhecido: {action}")
+
+        if len(sys.argv) < 3:
+            fail("Informe o nome do pacote.")
+
+        name = sys.argv[2]
+
+        if action in ("install", "remove"):
+            require_root()
+
+        if action == "install":
+            install_pkg(name)
+
+        elif action == "remove":
+            remove_pkg(name)
+
+        elif action == "search":
+            search_pkg(name)
+
+    except Exception as error:
+        log(f"Erro: {error}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+	
