@@ -36,5 +36,12 @@
     "description": "Modulo TUN para o kernel Linux 7.3.4",
     "dependencies": [],
     "sha256": "ffd517a7f5ffe38584a8baa3ca0ab3a374a1aec273654f5c150816cdb59518ef"
+  },
+  "cmake": {
+    "version": "3.31.8",
+    "file": "cmake-3.31.8.tar.xz",
+    "sha256": "a628328372b69d0b33c7b30bfacba0e0294b93499736328d0cdb41701d1907a9",
+    "description": "CMake 3.31.8 - sistema de compilação",
+    "dependencies": []
   }
 }
