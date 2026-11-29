@@ -20,5 +20,21 @@
     "sha256": "a6f30f0e780c369f11f4ee2eb457e4b873427f3c4b7a86215549491dd7a79aae",
     "description": "Biblioteca de rede SLIRP para QEMU",
     "dependencies": []
+  },
+  "qemu": {
+    "version": "9.2.2",
+    "file": "qemu-9.2.2.tar.xz",
+    "description": "QEMU 9.2.2 - emulador e virtualizador de sistemas",
+    "dependencies": [
+      "libslirp"
+    ],
+    "sha256": "2d09d98882491b075a59240fcf7d060e62d6e6215f1f8192f3e1fa3ec52c408b"
+  },
+  "kernel-tun": {
+    "version": "7.3.4",
+    "file": "kernel-tun-7.3.4.tar.xz",
+    "description": "Modulo TUN para o kernel Linux 7.3.4",
+    "dependencies": [],
+    "sha256": "ffd517a7f5ffe38584a8baa3ca0ab3a374a1aec273654f5c150816cdb59518ef"
   }
 }
