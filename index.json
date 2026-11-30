@@ -43,5 +43,12 @@
     "sha256": "a628328372b69d0b33c7b30bfacba0e0294b93499736328d0cdb41701d1907a9",
     "description": "CMake 3.31.8 - sistema de compilação",
     "dependencies": []
+  },
+  "freerdp": {
+    "version": "3.10.3",
+    "file": "freerdp-3.10.3.tar.xz",
+    "sha256": "94be19216b856ca5cfacbed068505162fae2d0a3221028a2c83981925e6859d6",
+    "description": "FreeRDP 3.10.3 - cliente RDP para HybridOS",
+    "dependencies": []
   }
 }
